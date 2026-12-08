@@ -3,6 +3,7 @@ import path from "path";
 import { DEFAULT_CONTENT } from "./default-content";
 import type { SiteContent } from "./content-types";
 import { getDataDir } from "./storage";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabase-admin";
 
 const CONTENT_FILE = "content.json";
 
@@ -24,6 +25,22 @@ export function sanitizeContent(raw: unknown): SiteContent {
 }
 
 export async function getContent(): Promise<SiteContent> {
+  if (isSupabaseConfigured()) {
+    const { data, error } = await getSupabaseAdmin()
+      .from("site_content")
+      .select("content")
+      .eq("id", "default")
+      .maybeSingle();
+    if (error) throw new Error(`Supabase content read failed: ${error.message}`);
+    if (data?.content) return sanitizeContent(data.content);
+    // First Supabase-backed run seeds the table once with the legacy document,
+    // when present, or defaults. Errors are surfaced instead of silently losing edits.
+    let initial: SiteContent = DEFAULT_CONTENT;
+    try { initial = sanitizeContent(JSON.parse(await fs.readFile(contentPath(), "utf8"))); }
+    catch { /* no local seed available */ }
+    await saveSupabaseContent(initial);
+    return initial;
+  }
   try {
     const raw = await fs.readFile(contentPath(), "utf8");
     return sanitizeContent(JSON.parse(raw));
@@ -39,6 +56,7 @@ export async function getContent(): Promise<SiteContent> {
 }
 
 export async function saveContent(content: SiteContent): Promise<void> {
+  if (isSupabaseConfigured()) return saveSupabaseContent(content);
   const dir = getDataDir();
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(
@@ -46,4 +64,13 @@ export async function saveContent(content: SiteContent): Promise<void> {
     JSON.stringify(sanitizeContent(content), null, 2),
     "utf8",
   );
+}
+
+async function saveSupabaseContent(content: SiteContent): Promise<void> {
+  const { error } = await getSupabaseAdmin().from("site_content").upsert({
+    id: "default",
+    content: sanitizeContent(content),
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "id" });
+  if (error) throw new Error(`Supabase content save failed: ${error.message}`);
 }

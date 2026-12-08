@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 import { getDataDir } from "@/lib/storage";
+import { getSupabaseAdmin, isSupabaseConfigured, MEDIA_BUCKET } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +58,28 @@ export async function GET(
     const data = await fs.readFile(filePath);
     return new NextResponse(new Uint8Array(data), { headers: { ...headers, "Content-Length": String(data.length) } });
   } catch {
+    if (isSupabaseConfigured()) {
+      const { data, error } = await getSupabaseAdmin().storage.from(MEDIA_BUCKET).download(file);
+      if (!error && data) {
+        const bytes = new Uint8Array(await data.arrayBuffer());
+        const headers = {
+          "Content-Type": MIME[ext],
+          "Cache-Control": "public, max-age=3600",
+          "Accept-Ranges": "bytes",
+        };
+        const range = req.headers.get("range");
+        if (range && MIME[ext].startsWith("video/")) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+          if (!match) return new NextResponse(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${bytes.length}` } });
+          const start = match[1] ? Number(match[1]) : 0;
+          const end = Math.min(match[2] ? Number(match[2]) : bytes.length - 1, bytes.length - 1);
+          if (start > end || start >= bytes.length) return new NextResponse(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${bytes.length}` } });
+          const part = bytes.slice(start, end + 1);
+          return new NextResponse(part, { status: 206, headers: { ...headers, "Content-Length": String(part.length), "Content-Range": `bytes ${start}-${end}/${bytes.length}` } });
+        }
+        return new NextResponse(bytes, { headers: { ...headers, "Content-Length": String(bytes.length) } });
+      }
+    }
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 }

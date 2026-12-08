@@ -46,6 +46,7 @@ async function freePort(exclude = new Set()) {
 function startApp(port, mode = "development", redisConfigured = true) {
   const env = { ...process.env, NODE_ENV: mode, DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD,
     UPSTASH_REDIS_REST_URL: redisUrl, UPSTASH_REDIS_REST_TOKEN: "test-only-token",
+    SUPABASE_URL: "", SUPABASE_SECRET_KEY: "",
     NEXT_TELEMETRY_DISABLED: "1", PORT: String(port), HOSTNAME: "127.0.0.1" };
   if (!redisConfigured) { delete env.UPSTASH_REDIS_REST_URL; delete env.UPSTASH_REDIS_REST_TOKEN; }
   return spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", String(port)], { cwd: process.cwd(), env, stdio: "ignore" });
@@ -115,6 +116,12 @@ test("incorrect and missing login credentials are rejected", async () => {
   assert.equal((await login(urlA(""), "wrong-password-long")).res.status, 401);
   const missing = await fetch(urlA("/api/admin/login"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   assert.equal(missing.status, 400);
+});
+
+test("oversized login JSON is rejected before parsing", async () => {
+  resetRedis();
+  const res = await fetch(urlA("/api/admin/login"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "x".repeat(20 * 1024) }) });
+  assert.equal(res.status, 413);
 });
 
 test("protected content API rejects anonymous requests and accepts a valid session", async () => {
@@ -188,6 +195,12 @@ test("oversized upload is rejected", async () => {
   const f = new FormData(); f.append("file", new Blob([new Uint8Array(8 * 1024 * 1024 + 1)]), "large.png");
   const res = await fetch(urlA("/api/uploads"), { method: "POST", headers: { cookie, origin: originA() }, body: f });
   assert.equal(res.status, 400);
+});
+
+test("oversized request body is rejected before multipart parsing", async () => {
+  resetRedis(); const { cookie } = await login(urlA(""));
+  const res = await fetch(urlA("/api/uploads"), { method: "POST", headers: { cookie, origin: originA(), "content-type": "application/octet-stream" }, body: new Uint8Array(33 * 1024 * 1024 + 1) });
+  assert.equal(res.status, 413);
 });
 
 test("security headers are present and CSP excludes unsafe-eval", async () => {

@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import path from "path";
 import { isValidToken, SESSION_COOKIE } from "@/lib/auth";
 import { getDataDir } from "@/lib/storage";
+import { getSupabaseAdmin, isSupabaseConfigured, MEDIA_BUCKET } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,7 @@ const VID_EXT = ["mp4", "webm"];
 const ALLOWED_EXT = [...IMG_EXT, ...VID_EXT];
 const MAX_IMG_BYTES = 8 * 1024 * 1024; // 8 MB
 const MAX_VID_BYTES = 32 * 1024 * 1024; // 32 MB
+const MAX_MULTIPART_BYTES = MAX_VID_BYTES + 1024 * 1024;
 
 function uploadsDir(): string {
   return path.join(getDataDir(), "uploads");
@@ -21,8 +23,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const declaredLength = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_MULTIPART_BYTES) {
+    return NextResponse.json({ error: "Upload request too large" }, { status: 413 });
+  }
+
   try {
-    const form = await req.formData();
+    let form: FormData | null;
+    try { form = await readBoundedFormData(req); }
+    catch { return NextResponse.json({ error: "Invalid upload form" }, { status: 400 }); }
+    if (!form) return NextResponse.json({ error: "Upload request too large" }, { status: 413 });
     const file = form.get("file");
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "No file provided" }, { status: 400 });
@@ -57,6 +67,17 @@ export async function POST(req: NextRequest) {
 
     const buffer = Buffer.from(await file.arrayBuffer());
     if (!validFile(buffer, ext)) return NextResponse.json({ error: "File content does not match its extension" }, { status: 400 });
+    if (isSupabaseConfigured()) {
+      const objectPath = `${Date.now()}-${base}.${ext}`;
+      const { error } = await getSupabaseAdmin().storage.from(MEDIA_BUCKET).upload(objectPath, buffer, {
+        contentType: file.type || mimeFor(ext),
+        cacheControl: "3600",
+        upsert: false,
+      });
+      if (error) throw error;
+      const { data } = getSupabaseAdmin().storage.from(MEDIA_BUCKET).getPublicUrl(objectPath);
+      return NextResponse.json({ ok: true, url: data.publicUrl });
+    }
     await fs.mkdir(uploadsDir(), { recursive: true });
     await fs.writeFile(path.join(uploadsDir(), name), buffer, { flag: "wx", mode: 0o600 });
 
@@ -64,6 +85,31 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Upload failed" }, { status: 500 });
   }
+}
+
+async function readBoundedFormData(req: NextRequest): Promise<FormData | null> {
+  const contentType = req.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().startsWith("multipart/form-data;")) throw new Error("Expected multipart form data");
+  const reader = req.body?.getReader();
+  if (!reader) throw new Error("Missing request body");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_MULTIPART_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total);
+  return new Response(body, { headers: { "Content-Type": contentType } }).formData();
+}
+
+function mimeFor(ext: string): string {
+  return ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", avif: "image/avif", mp4: "video/mp4", webm: "video/webm" })[ext] || "application/octet-stream";
 }
 
 function validFile(b: Buffer, ext: string): boolean {

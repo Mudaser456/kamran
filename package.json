@@ -7,9 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:security": "node tests/security.integration.test.mjs"
+    "test:security": "node tests/security.integration.test.mjs",
+    "migrate:supabase": "node scripts/migrate-to-supabase.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "framer-motion": "^15.0.1",
     "lucide-react": "^1.88.0",
     "next": "16.5.0",

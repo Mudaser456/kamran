@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
+import { isIP } from "node:net";
 import { getDataDir } from "./storage";
 
 const ADMIN_FILE = "admin.json";
@@ -82,3 +83,13 @@ export async function passwordChangeRateLimited(key: string): Promise<boolean> {
 }
 export async function clearLoginAttempts(key: string): Promise<void> { if (redisConfig()) await redis("DEL", `everest:limit:login:${key}`); else devLimits.delete(key); }
 export function passwordChangeAllowed(req: Request): boolean { const origin = req.headers.get("origin"); return !!origin && origin === new URL(req.url).origin; }
+
+/** Prefer the single client-IP header set by the trusted ingress. If absent,
+ * use the nearest valid forwarded hop; ingress must overwrite these headers. */
+export function rateLimitKeyFromRequest(req: Request): string {
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  if (realIp && realIp.length <= 64 && isIP(realIp)) return realIp;
+  const forwarded = req.headers.get("x-forwarded-for")?.split(",").map((part) => part.trim()) ?? [];
+  const nearestValidIp = forwarded.reverse().find((part) => part.length <= 64 && isIP(part));
+  return nearestValidIp || "unknown";
+}
